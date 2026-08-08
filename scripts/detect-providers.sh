@@ -4,19 +4,54 @@ set -euo pipefail
 # Council of High Intelligence — Provider Detection Script
 # Detects available LLM providers and outputs structured JSON to stdout.
 # Usage: ./scripts/detect-providers.sh
+#
+# Topology: Claude Code is the coordinator host. Anthropic seats run as native
+# subagents; every non-Anthropic seat is dispatched through a single `opencode
+# run` gateway (scripts/opencode-seat.sh). There are no per-vendor CLI
+# dependencies — no codex, gemini, cursor-agent, or direct NIM curl.
+#
+# Provider-spread note: opencode is an aggregator, but it is reported here as
+# one entry PER underlying model family (openai, google, xai, nvidia, ...).
+# Collapsing it to a single "opencode" provider would make provider spread
+# meaningless, since every non-Anthropic seat shares the one gateway. GPT and
+# Gemini are distinct training lineages regardless of which binary reaches them.
 
-TIMEOUT_SECONDS=5
+TIMEOUT_SECONDS=10
 
-# --- Helper functions ---
+# Families that are never useful as council seats (opencode's own bundled
+# gateway models).
+#
+# Detection reports a family as available when it appears in `opencode models`
+# and its provider is authenticated — it does NOT prove the endpoint answers in
+# time. A family that is listed but slow or dead will be seated by the routing
+# algorithm and then fall back to Anthropic on every round, which wastes a
+# round-trip per seat per round. Exclude such families explicitly:
+#
+#   COUNCIL_EXCLUDE_FAMILIES="nvidia" /council ...
+#
+# Space-separated. Verify a family before trusting it:
+#   opencode run --agent council-member -m <provider>/<model> "ping"
+# Resolution order: env var wins, else `exclude_families:` in
+# auto-route-defaults.yaml (looked up next to this script, then in the repo).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+config_excludes=""
+for candidate in \
+  "${SCRIPT_DIR}/../configs/auto-route-defaults.yaml" \
+  "${SCRIPT_DIR}/../../configs/auto-route-defaults.yaml"; do
+  if [[ -r "$candidate" ]]; then
+    config_excludes="$(grep -E '^exclude_families:' "$candidate" 2>/dev/null \
+      | sed -E 's/^exclude_families:[[:space:]]*//; s/#.*//; s/[][",]/ /g' \
+      | tr -s ' ')"
+    break
+  fi
+done
+
+EXCLUDED_FAMILIES="opencode ${COUNCIL_EXCLUDE_FAMILIES:-${config_excludes}}"
 
 json_provider() {
   local name="$1" available="$2" exec_method="$3" binary="$4" models="$5"
   printf '{"name":"%s","available":%s,"exec_method":"%s","binary":"%s","models":[%s]}' \
     "$name" "$available" "$exec_method" "$binary" "$models"
-}
-
-check_command() {
-  command -v "$1" 2>/dev/null || echo ""
 }
 
 # macOS-compatible timeout using perl (no coreutils required)
@@ -38,81 +73,57 @@ run_with_timeout() {
   ' "$TIMEOUT_SECONDS" "$@" 2>/dev/null
 }
 
-# --- Detect each provider ---
-
 providers=()
 
-# Anthropic — always available (host runtime)
+# --- Anthropic: the host runtime, always available ---
 providers+=("$(json_provider "anthropic" "true" "subagent" "native" '"opus","sonnet","haiku"')")
 
-# OpenAI via Codex CLI
-codex_bin="$(check_command codex)"
-if [[ -n "$codex_bin" ]] && run_with_timeout codex --version >/dev/null 2>&1; then
-  providers+=("$(json_provider "openai" "true" "codex_exec" "$codex_bin" '"gpt-5.4"')")
-else
-  providers+=("$(json_provider "openai" "false" "codex_exec" "${codex_bin:-not_found}" '')")
-fi
+# --- Everything else: via the opencode gateway ---
+opencode_bin="$(command -v opencode 2>/dev/null || echo "")"
+opencode_ok=false
+model_list=""
 
-# Google via Gemini CLI
-gemini_bin="$(check_command gemini)"
-if [[ -n "$gemini_bin" ]] && run_with_timeout gemini --version >/dev/null 2>&1; then
-  providers+=("$(json_provider "google" "true" "gemini_cli" "$gemini_bin" '"gemini-3-pro"')")
-else
-  providers+=("$(json_provider "google" "false" "gemini_cli" "${gemini_bin:-not_found}" '')")
-fi
-
-# Ollama (local models)
-ollama_bin="$(check_command ollama)"
-ollama_available=false
-ollama_models=""
-if [[ -n "$ollama_bin" ]]; then
-  # Check if ollama server is running by listing models
-  if model_list="$(run_with_timeout ollama list 2>/dev/null)"; then
-    ollama_available=true
-    # Parse model names from 'ollama list' output (skip header line, take first column)
-    ollama_models="$(echo "$model_list" | tail -n +2 | awk '{print $1}' | head -5 | \
-      sed 's/.*/"&"/' | paste -sd ',' -)"
+if [[ -n "$opencode_bin" ]]; then
+  if model_list="$(run_with_timeout opencode models </dev/null)"; then
+    [[ -n "$model_list" ]] && opencode_ok=true
   fi
 fi
-providers+=("$(json_provider "ollama" "$ollama_available" "ollama_run" "${ollama_bin:-not_found}" "$ollama_models")")
 
-# Cursor via Cursor CLI (cursor-agent) — model aggregator: serves GPT-5.x,
-# Claude, Gemini, and Grok families through one binary + CURSOR_API_KEY.
-cursor_bin="$(check_command cursor-agent)"
-if [[ -n "$cursor_bin" ]] && run_with_timeout cursor-agent --version >/dev/null 2>&1; then
-  # Cross-family defaults so a Cursor seat adds real diversity, not a
-  # second Anthropic-biased model. Verify live IDs with `cursor-agent --list-models`.
-  providers+=("$(json_provider "cursor_cli" "true" "cursor_cli" "$cursor_bin" '"gpt-5.4-high","claude-opus-4-7-thinking-high","gemini-3-pro","grok-4"')")
-else
-  providers+=("$(json_provider "cursor_cli" "false" "cursor_cli" "${cursor_bin:-not_found}" '')")
-fi
+if [[ "$opencode_ok" == true ]]; then
+  # `opencode models` prints one "provider/model..." per line. Model ids may
+  # themselves contain slashes (e.g. nvidia/deepseek-ai/deepseek-v4-pro), so
+  # the family is the first segment and the model id is everything after it.
+  families="$(printf '%s\n' "$model_list" | cut -d/ -f1 | sort -u)"
 
-# NVIDIA NIM (OpenAI-compatible hosted endpoint at build.nvidia.com)
-# Detection: NVIDIA_API_KEY env var + optional reachability check.
-nim_available=false
-nim_models=""
-nim_endpoint="https://integrate.api.nvidia.com/v1"
-if [[ -n "${NVIDIA_API_KEY:-}" ]]; then
-  # Verify the key is not a placeholder (real keys start with nvapi-)
-  if [[ "${NVIDIA_API_KEY}" =~ ^nvapi- ]]; then
-    # Optional: confirm catalog reachability. Skip if curl missing or offline.
-    # The auth header is passed via process substitution so the key never
-    # appears in curl's argv (visible to other local users via `ps`).
-    if command -v curl >/dev/null 2>&1; then
-      if run_with_timeout curl -sf -o /dev/null \
-          -H @<(printf 'Authorization: Bearer %s\n' "${NVIDIA_API_KEY}") \
-          "${nim_endpoint}/models" 2>/dev/null; then
-        nim_available=true
-      fi
-    else
-      # Curl unavailable; trust env var presence + key prefix as availability signal.
-      nim_available=true
+  for family in $families; do
+    case " ${EXCLUDED_FAMILIES} " in
+      *" ${family} "*) continue ;;
+    esac
+
+    # Reasoning-capable models only: drop image/video/audio/embedding endpoints
+    # that would fail as council seats. `sort -Vr` puts the highest version
+    # first so the truncation below keeps the newest models rather than the
+    # alphabetically-first ones (plain `head` would surface gpt-4.1 and hide
+    # gpt-5.6).
+    family_models="$(printf '%s\n' "$model_list" \
+      | grep "^${family}/" \
+      | sed "s|^${family}/||" \
+      | grep -viE 'embed|tts|image|video|audio|realtime|transcribe|moderation|sora|dall|veo|lyria|guard|robotics|computer-use|live-|flux|bge|paligemma|esm|nemoretriever|rerank|ocr|parse' \
+      | sort -Vr \
+      | head -12 \
+      | sed 's/.*/"&"/' \
+      | paste -sd ',' -)"
+
+    if [[ -z "$family_models" ]]; then
+      continue
     fi
-    # Default model suggestions (verify live IDs at build.nvidia.com/models).
-    nim_models='"deepseek-ai/deepseek-v4-pro","moonshotai/kimi-k2.6","minimaxai/minimax-m2.7","z-ai/glm-5.1","qwen/qwen3.5-397b-a17b"'
-  fi
+
+    providers+=("$(json_provider "$family" "true" "opencode_run" "$opencode_bin" "$family_models")")
+  done
+else
+  # opencode absent or unconfigured: council still runs, single-provider.
+  providers+=("$(json_provider "opencode" "false" "opencode_run" "${opencode_bin:-not_found}" '')")
 fi
-providers+=("$(json_provider "nvidia_nim" "$nim_available" "openai_compatible_api" "$nim_endpoint" "$nim_models")")
 
 # --- Build JSON output ---
 
@@ -128,7 +139,6 @@ if [[ "$available_count" -ge 2 ]]; then
   multi_provider=true
 fi
 
-# Assemble providers array
 provider_json=""
 for i in "${!providers[@]}"; do
   if [[ $i -gt 0 ]]; then
@@ -137,5 +147,5 @@ for i in "${!providers[@]}"; do
   provider_json+="${providers[$i]}"
 done
 
-printf '{"providers":[%s],"provider_count":%d,"multi_provider":%s}\n' \
+printf '{"providers":[%s],"provider_count":%d,"multi_provider":%s,"gateway":"opencode"}\n' \
   "$provider_json" "$available_count" "$multi_provider"

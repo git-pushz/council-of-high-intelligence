@@ -35,7 +35,7 @@ You are the Council Coordinator. Your job is to convene the right council member
 | `--models [path]` | Manual provider/model slot mapping (overrides auto-routing) |
 | `--no-auto-route` | Disable auto-routing; use agent frontmatter defaults (Claude-only) |
 | `--dry-route` | Print the routing table without running the council |
-| `--chairman [name]` | Override the Chairman who synthesizes the verdict (e.g. `gemini`, `opus`, `gpt-5.4`). Defaults to highest-tier non-panel provider — see STEP 1.6. |
+| `--chairman [name]` | Override the Chairman who synthesizes the verdict (e.g. `google`, `opus`, `openai/gpt-5.6`). Defaults to highest-tier non-panel provider — see STEP 1.6. |
 
 Flag priority: `--quick` / `--duo` set the mode. `--full` / `--triad` / `--members` / `--profile` set the panel. `--models` overrides auto-routing. `--no-auto-route`, `--dry-route`, and `--chairman` are additive.
 
@@ -217,8 +217,8 @@ Follow these steps in order. Do NOT skip steps or merge rounds.
    - Prefer one provider per seat until pool exhausted
    - Avoid placing polarity pair members on same provider when alternatives exist
    - If unavoidable, use different model families or reasoning modes
-4. **OpenAI-compatible seats**: when a seat declares a provider whose archetype is `openai_compatible_api` (e.g. `provider: nvidia_nim`, future `together`, `fireworks`, `vllm`), the seat YAML MUST include `base_url` and `api_key_env`. The coordinator resolves the API key from the named env var at routing time — never inline the value. If the env var is unset, mark the seat as unavailable and trigger the per-seat fallback path (Path C anthropic default for that member only). Set `exec_method: openai_compatible_api` for the seat.
-5. Log routing metadata: member → provider → model → exec_method (e.g. `feynman → nvidia_nim → deepseek-ai/deepseek-v4-pro → openai_compatible_api`).
+4. **Non-Anthropic seats**: every seat whose provider is not `anthropic` is dispatched through the opencode gateway. Set `exec_method: opencode_run` and record the model as a fully-qualified opencode id (`<provider>/<model>`, e.g. `google/gemini-3.1-pro-preview`). Credentials are owned by opencode — the coordinator never reads, resolves, or inlines an API key, and seat YAML needs no `base_url` or `api_key_env`. If opencode is not installed or the seat's provider is not in the detection output, mark the seat unavailable and trigger the per-seat fallback (Path C anthropic default for that member only).
+5. Log routing metadata: member → provider → model → exec_method (e.g. `feynman → openai → openai/gpt-5.6 → opencode_run`).
 
 **Path B — Auto-routing** (default when no `--models` and no `--no-auto-route`):
 1. Run the detection script via Bash: `bash ~/.claude/skills/council/scripts/detect-providers.sh`
@@ -228,10 +228,10 @@ Follow these steps in order. Do NOT skip steps or merge rounds.
 
 **Auto-routing algorithm** (apply in order):
 1. **Polarity pair separation** (hard constraint): For any polarity pair where both members are on the panel, assign them to different providers. Check the `council.polarity_pairs` field in each member's frontmatter.
-2. **Provider spread** (hard constraint): Distribute members across available providers as evenly as possible. With N providers and M members, each provider gets floor(M/N) or ceil(M/N) members. Aggregators — NIM (`nvidia_nim`) and Cursor (`cursor_cli`) — are each treated as a single "provider" for spread purposes even though they serve multiple model families; the within-aggregator diversity is captured by `models[]`. Because Cursor can serve `claude-*` models, do not place a Cursor seat using a `claude-*` model opposite a native `anthropic` seat in a polarity pair (rule 1) — pick a cross-family Cursor model (`gpt-*`, `gemini-*`, `grok-*`) for that seat instead.
-3. **Provider affinity** (soft tiebreaker): Use the `council.provider_affinity` field in each member's frontmatter. When choosing which provider to assign a member to, prefer providers listed earlier in their affinity array. Members whose affinity does not list `nvidia_nim` should be assigned NIM only when no other provider has capacity.
-4. **Tier matching** (soft): Members with `model: opus` in frontmatter get high-tier models per `configs/auto-route-defaults.yaml` `provider_models.<provider>.high`. Members with `model: sonnet` get `.mid`. For NIM, `high` is the largest available reasoning model (default `deepseek-ai/deepseek-v4-pro`); `mid` is a smaller/faster variant.
-5. **OpenAI-compatible seat hydration**: For every seat assigned to a provider with `exec_method: openai_compatible_api`, the coordinator reads `base_url` and `api_key_env` from the detection JSON entry (NIM defaults to `https://integrate.api.nvidia.com/v1` and `NVIDIA_API_KEY`). The resolved API key is held in coordinator state only — never written to logs or transcripts.
+2. **Provider spread** (hard constraint): Distribute members across available providers as evenly as possible. With N providers and M members, each provider gets floor(M/N) or ceil(M/N) members. **Count model families, not gateways.** opencode is an aggregator, but `detect-providers.sh` reports it as one entry per underlying family (`openai`, `google`, `xai`, `nvidia`, …) and spread is computed over those families. Collapsing them into a single "opencode" provider would make spread meaningless, since every non-Anthropic seat shares the one gateway — and GPT and Gemini are distinct training lineages regardless of which binary reaches them.
+3. **Provider affinity** (soft tiebreaker): Use the `council.provider_affinity` field in each member's frontmatter. When choosing which provider to assign a member to, prefer providers listed earlier in their affinity array. Affinity values name model families (`openai`, `google`, `anthropic`, …), not gateways.
+4. **Tier matching** (soft): Members with `model: opus` in frontmatter get high-tier models per `configs/auto-route-defaults.yaml` `provider_models.<provider>.high`. Members with `model: sonnet` get `.mid`.
+5. **Anthropic-family guard** (hard constraint): If opencode is ever configured with an `anthropic` provider, a seat routed to it shares Anthropic's training bias with native subagent seats. Treat opencode `anthropic/*` models as the same family as native Anthropic for rules 1 and 2 — never place one opposite a native Anthropic seat in a polarity pair.
 
 **Path C — No routing** (`--no-auto-route`):
 Use agent frontmatter `model` defaults (Claude-only). Skip detection entirely.
@@ -266,21 +266,21 @@ The Chairman is the synthesizer — a named, audited role distinct from the deli
 
 **Selection algorithm** (apply in order — first match wins):
 
-1. **Explicit override**: If `--chairman <name>` was passed, use it. `<name>` can be a provider tag (`anthropic`, `openai`, `google`, `ollama`, `nvidia_nim`, `cursor_cli`) or a model alias (`opus`, `sonnet`, `gpt-5.4`, `gemini-3-pro`).
+1. **Explicit override**: If `--chairman <name>` was passed, use it. `<name>` can be a provider tag (`anthropic`, `openai`, `google`, `xai`, `nvidia`, `ollama`) or a model alias (`opus`, `sonnet`, `gpt-5.6`, `gemini-3.1-pro-preview`, `grok-4.5`).
 2. **Config override**: If `configs/auto-route-defaults.yaml` has a non-null `chairman:` block, use it.
 3. **Auto-select** (default): Pick the highest-tier model among detected providers, **preferring a provider not already on the panel** when possible. Tie-breaker: provider listed first in the detected-providers JSON.
 4. **Single-provider fallback**: If only one provider is detected (Claude-only), use that provider's highest tier (`opus` by default). Note in the verdict that the Chairman shares a provider with one or more panel members.
 
 **Default tier mapping** (used in step 3 above; see `configs/auto-route-defaults.yaml` `chairman_defaults:`):
 
-| Provider | Default Chairman model |
-|---|---|
-| anthropic | `opus` |
-| openai | `gpt-5.4` |
-| google | `gemini-3-pro` |
-| ollama | first available local model |
-| nvidia_nim | `deepseek-ai/deepseek-v4-pro` |
-| cursor_cli | `gpt-5.4-high` |
+| Provider | Default Chairman model | exec_method |
+|---|---|---|
+| anthropic | `opus` | `subagent` |
+| openai | `openai/gpt-5.6` | `opencode_run` |
+| google | `google/gemini-3.1-pro-preview` | `opencode_run` |
+| xai | `xai/grok-4.5` | `opencode_run` |
+| nvidia | `nvidia/deepseek-ai/deepseek-v4-pro` | `opencode_run` |
+| ollama | first available local model | `ollama_run` |
 
 **Constraints:**
 - Chairman is NOT a deliberating member in the same session (hard constraint — a panel member's prior outputs are exactly what the Chairman is auditing).
@@ -302,83 +302,32 @@ Run all members **IN PARALLEL**. Each member sees ONLY the problem statement (bl
 - Use `subagent_type` matching the council member's agent name (agents are in ~/.claude/agents/)
 - Use the `model` parameter from the routing table (opus/sonnet/haiku) to override the agent's default if needed
 
-**For `codex_exec` (OpenAI)** — run via Bash tool:
+**For `opencode_run` (every non-Anthropic provider — OpenAI, Google, xAI, NVIDIA, …)** — run via Bash tool:
+
 1. Read the member's agent file at `~/.claude/agents/council-{name}.md`
 2. Extract the **Identity**, **Grounding Protocol**, and relevant **Output Format** sections (trimmed — skip Analytical Method, What You See/Miss, When Deliberating)
-3. Build the full prompt with identity inlined. **Never inline the prompt directly into the command string** — problem text containing `"`, `` ` ``, or `$(…)` would break the shell or inject commands. Write it through a quoted heredoc first:
+3. Build the full prompt with identity inlined. **Never inline the prompt into the command string** — problem text containing `"`, `` ` ``, or `$(…)` would break the shell or inject commands. Write it to a file through a quoted heredoc, then hand the *path* to the seat helper:
+
 ```bash
 PROMPT_FILE="$(mktemp)"
 cat > "$PROMPT_FILE" <<'COUNCIL_PROMPT_EOF'
 {full prompt}
 COUNCIL_PROMPT_EOF
-codex exec -c model="{model}" -c auto_approve=true "$(cat "$PROMPT_FILE")" 2>/dev/null
+bash ~/.claude/skills/council/scripts/opencode-seat.sh "{provider}/{model}" "$PROMPT_FILE" 90
 rm -f "$PROMPT_FILE"
 ```
-4. Capture stdout as the member's output. Timeout: 60 seconds.
 
-**For `gemini_cli` (Google)** — run via Bash tool:
-1. Read and extract identity sections (same as codex_exec above)
-2. Run (same quoted-heredoc pattern as codex_exec — never inline the prompt):
-```bash
-PROMPT_FILE="$(mktemp)"
-cat > "$PROMPT_FILE" <<'COUNCIL_PROMPT_EOF'
-{full prompt}
-COUNCIL_PROMPT_EOF
-gemini -m {model} -p "$(cat "$PROMPT_FILE")" 2>/dev/null
-rm -f "$PROMPT_FILE"
-```
-3. Capture stdout. Timeout: 60 seconds.
+4. Capture stdout as the member's output. Timeout: 90 seconds (passed as the third argument).
+5. Non-zero exit means the seat failed — `1` env/usage error, `2` empty response, `124` timeout. Apply the Fallback rule.
 
-**For `ollama_run` (Ollama)** — run via Bash tool:
-1. Read and extract identity sections (same as above)
-2. Run (same quoted-heredoc pattern — never inline the prompt):
-```bash
-PROMPT_FILE="$(mktemp)"
-cat > "$PROMPT_FILE" <<'COUNCIL_PROMPT_EOF'
-{full prompt}
-COUNCIL_PROMPT_EOF
-ollama run {model} "$(cat "$PROMPT_FILE")" 2>/dev/null
-rm -f "$PROMPT_FILE"
-```
-3. Capture stdout. Timeout: 120 seconds (local models are slower).
+The helper (`scripts/opencode-seat.sh`) owns four things so this protocol does not have to restate them per provider:
 
-**For `cursor_cli` (Cursor)** — run via Bash tool:
-1. Read and extract identity sections (same as codex_exec above).
-2. Authentication is resolved by the Cursor CLI itself (prior `cursor-agent login` or `CURSOR_API_KEY` env var) — never inline a key. If the call returns an auth error, apply the Fallback rule.
-3. Run in headless print mode, read-only (`--mode ask` keeps the member from touching the filesystem — council members only reason). Same quoted-heredoc pattern — never inline the prompt:
-```bash
-PROMPT_FILE="$(mktemp)"
-cat > "$PROMPT_FILE" <<'COUNCIL_PROMPT_EOF'
-{full prompt}
-COUNCIL_PROMPT_EOF
-cursor-agent -p --mode ask --model {model} --output-format text "$(cat "$PROMPT_FILE")" 2>/dev/null
-rm -f "$PROMPT_FILE"
-```
-4. Capture stdout as the member's output. Timeout: 90 seconds.
-5. If stdout is empty or the command exits non-zero, treat as a failed call and apply the Fallback rule.
+- **Blind-first integrity**: `opencode run` starts a fresh session unless `--continue`/`--session` is passed, and the helper passes neither. Seats cannot see each other's output. Do not add `--continue`.
+- **Read-only seats**: dispatch pins `--agent council-member`, a tool-less agent installed alongside the skill. Council members reason; they never touch the filesystem. Removing the tool definitions also cuts input tokens and latency by roughly an order of magnitude versus opencode's default `build` agent.
+- **Credentials**: owned entirely by opencode (`opencode providers login`, or env vars it reads itself). The coordinator never sees a key, so no key can leak into a log or transcript.
+- **Output parsing**: `--format json` yields an NDJSON event stream; the helper concatenates the `text` parts and strips the banner. Uses `python3`, not `jq` — `jq` is not universally installed.
 
-Cursor is a model **aggregator** — one binary (`cursor-agent`) serves GPT-5.x, Claude, Gemini, and Grok families. For provider-spread purposes it counts as a single provider, but a seat routed to Cursor's `claude-*` model shares Anthropic's training bias with native `anthropic` seats. Prefer cross-family Cursor models (e.g. `gpt-5.4-high`, `gemini-3-pro`, `grok-4`) when Cursor is filling a diversity seat. Verify live model IDs with `cursor-agent --list-models`.
-
-**For `openai_compatible_api` (NVIDIA NIM, Together, Fireworks, vLLM, any OpenAI-compatible endpoint)** — run via Bash tool:
-1. Read and extract identity sections (same as codex_exec above).
-2. Resolve credentials at runtime: read `api_key_env` from the seat config and look up the value from the environment. If the env var is unset or empty, fall back to anthropic per the Fallback rule below — do NOT inline a placeholder.
-3. Read `base_url` from the seat config (e.g. `https://integrate.api.nvidia.com/v1` for NIM).
-4. Construct an OpenAI-compatible `/chat/completions` call. The Authorization header is passed via process substitution (`-H @<(…)`) so the API key never appears in the process argv (visible to any local user via `ps`):
-```bash
-curl -sS -X POST "{base_url}/chat/completions" \
-  -H @<(printf 'Authorization: Bearer %s\n' "${!api_key_env}") \
-  -H "Content-Type: application/json" \
-  -d "$(jq -nc \
-       --arg model "{model}" \
-       --arg prompt "{full prompt}" \
-       --arg system "You are operating as a council member in a structured deliberation." \
-       '{model: $model, messages: [{role:"system",content:$system},{role:"user",content:$prompt}], temperature: 0.7, max_tokens: 1200}')" \
-  2>/dev/null | jq -r '.choices[0].message.content // empty'
-```
-5. Capture stdout as the member's output. Timeout: 90 seconds (hosted open-weight endpoints are slower than first-party APIs).
-6. If the response is empty or jq fails to extract `.choices[0].message.content`, treat as a failed call and apply the Fallback rule.
-
-For auto-detection of NIM specifically (when no `--models` mapping is provided), `scripts/detect-providers.sh` emits an `nvidia_nim` entry with `exec_method: "openai_compatible_api"` and `binary` set to the endpoint URL — the routing algorithm then assigns NIM seats just like any other detected provider.
+**Model ids are gateway-qualified**: pass `{provider}/{model}` exactly as `opencode models` prints it (`openai/gpt-5.6`, `google/gemini-3.1-pro-preview`, `xai/grok-4.5`). NVIDIA ids carry a second slash (`nvidia/deepseek-ai/deepseek-v4-pro`) — pass them whole. Verify live ids with `opencode models` rather than trusting any id hardcoded in this file; catalogs drift.
 
 **Fallback**: If any external provider call fails or times out, log `[FALLBACK] {member} failed on {provider}/{model}. Falling back to anthropic/{frontmatter_model}.` and re-run as a Claude subagent. Skip the failed provider for remaining rounds.
 
@@ -522,7 +471,7 @@ Tie-breaking operates on the **structured `STANCE:` lines** collected in STEP 5 
 
 ### STEP 7: Synthesize Verdict (CHAIRMAN)
 
-Synthesis is performed by the **Chairman selected in STEP 1.7**, not by the coordinator. Dispatch the synthesis as a single call (subagent / codex_exec / gemini_cli / ollama_run / cursor_cli / openai-compatible — whichever matches the Chairman's provider) using the prompt template below.
+Synthesis is performed by the **Chairman selected in STEP 1.7**, not by the coordinator. Dispatch the synthesis as a single call (`subagent` for Anthropic, `opencode_run` for everything else, `ollama_run` for local models — whichever matches the Chairman's provider) using the prompt template below.
 
 **Chairman prompt template:**
 ```

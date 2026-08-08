@@ -111,11 +111,34 @@ grep -q "Kill Criteria" SKILL.codex.md || fail "Kill Criteria missing in SKILL.c
 grep -q "Concrete Next Step" SKILL.codex.md || fail "Concrete Next Step missing in SKILL.codex.md (issue #21)"
 pass "Verdict actionability sections present in SKILL.codex.md"
 
-# OpenAI-compatible API archetype (issue #16) — must be wired in dispatch + routing
-grep -q "openai_compatible_api" SKILL.md || fail "openai_compatible_api archetype missing in SKILL.md (issue #16)"
-grep -q "base_url" SKILL.md || fail "base_url handling missing in SKILL.md (issue #16)"
-grep -q "api_key_env" SKILL.md || fail "api_key_env handling missing in SKILL.md (issue #16)"
-pass "openai_compatible_api archetype wired in SKILL.md (dispatch + base_url + api_key_env)"
+# Multi-provider dispatch (issue #16) — on the Claude host, every non-Anthropic
+# seat goes through the single opencode gateway. This replaced the per-vendor
+# codex_exec / gemini_cli / cursor_cli / openai_compatible_api paths.
+grep -q "opencode_run" SKILL.md || fail "opencode_run exec_method missing in SKILL.md (issue #16)"
+grep -q "opencode-seat.sh" SKILL.md || fail "opencode-seat.sh dispatch helper not referenced in SKILL.md (issue #16)"
+grep -q -- "--agent council-member" SKILL.md || fail "read-only council-member agent not pinned in SKILL.md dispatch (issue #16)"
+pass "opencode gateway dispatch wired in SKILL.md (opencode_run + seat helper + read-only agent)"
+
+# The gateway must not resurrect per-vendor CLI dependencies on the Claude host.
+for stale in codex_exec gemini_cli cursor_cli openai_compatible_api nvidia_nim; do
+  grep -q "${stale}" SKILL.md && fail "stale per-vendor dispatch path '${stale}' still present in SKILL.md"
+done
+pass "no stale per-vendor dispatch paths in SKILL.md"
+
+# Blind-first integrity: `opencode run` resumes the previous session if
+# --continue/--session is passed, which would leak seat outputs across members.
+# Strip comments first — the script documents the flag it deliberately omits.
+grep -v '^[[:space:]]*#' scripts/opencode-seat.sh | grep -qE -- '--(continue|session)' \
+  && fail "opencode-seat.sh passes --continue/--session; this breaks the blind-first guarantee"
+pass "opencode-seat.sh preserves blind-first (fresh session per seat)"
+
+# opencode run hangs when stdin is neither a TTY nor redirected.
+grep -q "</dev/null" scripts/opencode-seat.sh || fail "opencode-seat.sh must redirect stdin from /dev/null or opencode run hangs"
+pass "opencode-seat.sh redirects stdin"
+
+[[ -f "opencode/council-member.md" ]] || fail "opencode/council-member.md (read-only gateway seat agent) is missing"
+grep -q "mode: primary" opencode/council-member.md || fail "council-member agent must be mode: primary to be usable with 'opencode run --agent'"
+pass "read-only gateway seat agent present"
 
 grep -q "openai_compatible_api\|openai-compatible\|OpenAI-Compatible" SKILL.codex.md || fail "openai_compatible_api archetype missing in SKILL.codex.md (issue #16)"
 pass "openai_compatible_api archetype wired in SKILL.codex.md"

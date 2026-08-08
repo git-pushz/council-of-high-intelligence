@@ -2,43 +2,74 @@
 # Used by the coordinator when auto-routing members to providers.
 # "high" = members with model: opus in frontmatter (heavyweight analysis)
 # "mid"  = members with model: sonnet in frontmatter (faster/practical)
+#
+# Topology: Claude Code is the coordinator host. Anthropic seats run as native
+# subagents; every other provider is reached through the opencode gateway
+# (exec_method: opencode_run). Model ids for those providers are written
+# gateway-qualified — exactly as `opencode models` prints them.
+#
+# Model catalogs drift. Verify before relying on these:
+#   opencode models            # all configured providers
+#   opencode models openai     # one provider
+#   opencode providers list    # which providers are actually authenticated
 
 provider_models:
   anthropic:
+    # Native Claude Code subagents — tier aliases, not gateway ids.
     high: opus
     mid: sonnet
   openai:
-    high: gpt-5.4
-    mid: gpt-5.4
+    high: openai/gpt-5.6
+    mid: openai/gpt-5.6-fast
   google:
-    high: gemini-3-pro
-    mid: gemini-3-pro
+    high: google/gemini-3.1-pro-preview
+    mid: google/gemini-3.6-flash
+  xai:
+    high: xai/grok-4.5
+    mid: xai/grok-4.3
+  nvidia:
+    # NIM arrives through opencode (NVIDIA_API_KEY read by opencode itself) —
+    # no separate curl path, no base_url, no api_key_env. Note the second
+    # slash: the model id itself contains one, so pass the whole string.
+    #
+    # UNVERIFIED: these ids appear in `opencode models` but did not return a
+    # response within 240s during setup testing. Confirm with a manual
+    # `opencode run -m nvidia/... ` before seating a member here; the
+    # coordinator's fallback rule will otherwise demote the seat to Anthropic
+    # on every round.
+    high: nvidia/deepseek-ai/deepseek-v4-pro
+    mid: nvidia/deepseek-ai/deepseek-v4-flash
   ollama:
     high: null  # uses first available model from detect-providers.sh
     mid: null
-  nvidia_nim:
-    high: deepseek-ai/deepseek-v4-pro
-    mid: deepseek-ai/deepseek-v4-flash
-  cursor_cli:
-    # Aggregator — cross-family defaults so a Cursor seat adds diversity.
-    # Verify live IDs with `cursor-agent --list-models`.
-    high: gpt-5.4-high
-    mid: gemini-3-pro
+
+# Model families to skip during auto-routing, even when opencode reports them.
+# Detection proves a family is CONFIGURED, not that it ANSWERS: a listed but
+# slow or dead endpoint gets seated, times out, and falls back to Anthropic on
+# every round — one wasted round-trip per seat per round.
+#
+# `nvidia` is excluded by default: it appears in `opencode models` and picks up
+# NVIDIA_API_KEY, but returned nothing within 240s during setup testing. Remove
+# it from this list once you confirm it responds:
+#   opencode run --agent council-member -m nvidia/deepseek-ai/deepseek-v4-pro "ping"
+#
+# Overridden by the COUNCIL_EXCLUDE_FAMILIES env var when set.
+exclude_families: ["nvidia"]
 
 # Chairman defaults — used by SKILL.md STEP 1.7 selection algorithm.
 # Per-provider tier used when the auto-select algorithm picks that provider as Chairman.
 chairman_defaults:
   anthropic: opus
-  openai: gpt-5.4
-  google: gemini-3-pro
+  openai: openai/gpt-5.6
+  google: google/gemini-3.1-pro-preview
+  xai: xai/grok-4.5
+  nvidia: nvidia/deepseek-ai/deepseek-v4-pro
   ollama: null  # uses first available local model
-  nvidia_nim: deepseek-ai/deepseek-v4-pro
-  cursor_cli: gpt-5.4-high
 
 # Explicit override for the Chairman across all sessions.
 # Leave null/commented to use the STEP 1.7 selection algorithm.
 # Example:
 #   chairman:
 #     provider: google
-#     model: gemini-3-pro
+#     model: google/gemini-3.1-pro-preview
 chairman: null

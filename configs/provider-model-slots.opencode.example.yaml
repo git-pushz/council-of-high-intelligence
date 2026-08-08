@@ -1,0 +1,101 @@
+# opencode-gateway seat mapping for Council of High Intelligence.
+# Use with: /council --profile exploration-orthogonal --models configs/provider-model-slots.opencode.example.yaml "..."
+#
+# TOPOLOGY
+#   Claude Code is the coordinator host and runs the Anthropic seats as native
+#   subagents. Every other seat is dispatched through ONE gateway:
+#     opencode run --agent council-member --format json -m <provider>/<model>
+#   There are no per-vendor CLI dependencies — no codex, gemini, cursor-agent,
+#   and no direct NVIDIA curl. Adding a model family is an `opencode providers
+#   login` away, not a new dispatch path in the protocol.
+#
+# SETUP
+#   1. Install opencode:            curl -fsSL https://opencode.ai/install | bash
+#   2. Authenticate each provider:  opencode providers login
+#   3. Confirm what's live:         opencode providers list
+#   4. List real model ids:         opencode models
+#
+# WHY THE SPLIT: opencode is an aggregator, but provider spread is computed
+# over the UNDERLYING model families (openai / google / xai / nvidia), not over
+# the gateway. GPT and Gemini are distinct training lineages regardless of
+# which binary reaches them. If you ever add `anthropic` to opencode, treat
+# those seats as the same family as the native ones — never place an opencode
+# `anthropic/*` seat opposite a native Anthropic seat in a polarity pair.
+#
+# MODEL IDS DRIFT. Everything below was verified against `opencode models`, but
+# re-check before trusting it.
+
+profile: exploration-orthogonal
+strategy:
+  provider_spread_first: true
+  avoid_pair_collocation: true
+  force_counterfactual_if_consensus_gt: 0.70
+  require_dissenting_members: 2
+
+seats:
+  # --- Anthropic: native Claude Code subagents (no gateway) ---
+  socrates:
+    provider: anthropic
+    model: opus
+    exec_method: subagent
+    reasoning_mode: analytical
+  aurelius:
+    provider: anthropic
+    model: opus
+    exec_method: subagent
+    reasoning_mode: normative
+
+  # --- OpenAI via opencode ---
+  feynman:
+    provider: openai
+    model: openai/gpt-5.6
+    exec_method: opencode_run
+    reasoning_mode: mechanistic
+  ada:
+    provider: openai
+    model: openai/gpt-5.6-fast
+    exec_method: opencode_run
+    reasoning_mode: formal
+
+  # --- Google via opencode ---
+  sun-tzu:
+    provider: google
+    model: google/gemini-3.1-pro-preview
+    exec_method: opencode_run
+    reasoning_mode: strategic
+  torvalds:
+    provider: google
+    model: google/gemini-3.6-flash
+    exec_method: opencode_run
+    reasoning_mode: pragmatic
+
+  # --- xAI via opencode ---
+  machiavelli:
+    provider: xai
+    model: xai/grok-4.5
+    exec_method: opencode_run
+    reasoning_mode: adversarial
+  lao-tzu:
+    provider: xai
+    model: xai/grok-4.3
+    exec_method: opencode_run
+    reasoning_mode: emergent
+
+# NVIDIA NIM seats are available through the same gateway and need no extra
+# config, but the endpoint did not respond within 240s during setup testing.
+# Verify with `opencode run -m nvidia/deepseek-ai/deepseek-v4-pro "ping"`
+# before uncommenting, or the fallback rule will demote the seat every round.
+#
+#  taleb:
+#    provider: nvidia
+#    model: nvidia/deepseek-ai/deepseek-v4-pro
+#    exec_method: opencode_run
+#    reasoning_mode: tail-risk
+
+# Chairman: a family not on the panel is preferred. With all four families
+# seated above, the coordinator will pick the highest tier and note the
+# overlap in the verdict metadata.
+fallback:
+  provider: anthropic
+  model: sonnet
+  exec_method: subagent

@@ -170,14 +170,35 @@ family does not play both sides of a disagreement.
 
 ![Council provider routing](assets/provider-routing.jpeg)
 
-| Provider path | Detection |
-|---|---|
-| Native host subagents | Available through the active supported client |
-| OpenAI | `codex` executable |
-| Google | `gemini` executable |
-| Ollama | `ollama` executable |
-| NVIDIA NIM | `NVIDIA_API_KEY` |
-| Cursor | `cursor-agent` executable or configured login |
+On the Claude Code host there are exactly two dispatch paths. Anthropic seats run as native
+subagents; **every other model family goes through a single [opencode](https://opencode.ai)
+gateway**. Adding GPT, Gemini, Grok, or an OpenAI-compatible endpoint is an
+`opencode providers login` away — not a new CLI dependency and not a new dispatch path in
+the protocol.
+
+| Provider path | exec_method | Detection |
+|---|---|---|
+| Anthropic | `subagent` | Native Claude Code subagents (always available) |
+| OpenAI · Google · xAI · NVIDIA · … | `opencode_run` | `opencode` executable + `opencode models` |
+| Ollama | `ollama_run` | `ollama` executable |
+
+Setup is one install and one login per family:
+
+```bash
+curl -fsSL https://opencode.ai/install | bash
+opencode providers login      # repeat per family
+opencode providers list       # confirm what's authenticated
+opencode models               # real model ids — catalogs drift, don't trust hardcoded ones
+```
+
+Provider spread is computed over **model families**, not over the gateway: opencode is
+reported as one entry per underlying family, because GPT and Gemini are distinct training
+lineages regardless of which binary reaches them.
+
+Non-Anthropic seats are dispatched read-only through a tool-less `council-member` agent that
+`install.sh` drops into `~/.config/opencode/agent/`. Council members reason; they never touch
+the filesystem. Each seat also gets a fresh opencode session, which is what preserves the
+blind-first guarantee in Round 1.
 
 Preview routing without running a council:
 
@@ -185,8 +206,15 @@ Preview routing without running a council:
 /council --dry-route --triad decision Should we accept this acquisition offer?
 ```
 
+A family can be listed by `opencode models` and still be slow or unreachable. Such a seat
+would fall back to Anthropic every round, so exclude it explicitly:
+
+```bash
+COUNCIL_EXCLUDE_FAMILIES="nvidia" /council --dry-route --full ...
+```
+
 Use `--no-auto-route` to keep native-host defaults. Use `--models <path>` with a copy of
-[`configs/provider-model-slots.example.yaml`](configs/provider-model-slots.example.yaml)
+[`configs/provider-model-slots.opencode.example.yaml`](configs/provider-model-slots.opencode.example.yaml)
 for an explicit seat map. Provider failure is reported before the seat falls back to the
 native host.
 

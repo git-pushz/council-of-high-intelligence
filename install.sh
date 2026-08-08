@@ -201,12 +201,31 @@ if [[ "${INSTALL_CLAUDE}" == true ]]; then
   run_cmd mkdir -p "${CLAUDE_SCRIPTS_DEST_DIR}"
   scripts_installed=0
   shopt -s nullglob
-  script_files=("${SCRIPT_DIR}"/scripts/detect-*.sh)
+  script_files=("${SCRIPT_DIR}"/scripts/detect-*.sh "${SCRIPT_DIR}"/scripts/opencode-seat.sh)
   shopt -u nullglob
   for script_file in "${script_files[@]}"; do
     run_cmd install -m 0755 "${script_file}" "${CLAUDE_SCRIPTS_DEST_DIR}/"
     ((scripts_installed+=1))
   done
+
+  # The opencode gateway seat agent. Non-Anthropic council seats are dispatched
+  # via `opencode run --agent council-member`, which pins a tool-less read-only
+  # agent. Installed whenever opencode is present, independent of --opencode
+  # (that flag installs the opencode HOST skill; this is the Claude host's
+  # multi-provider gateway). Harmless to skip if opencode isn't installed.
+  council_member_agent_installed=false
+  if [[ -f "${SCRIPT_DIR}/opencode/council-member.md" ]]; then
+    if command -v opencode >/dev/null 2>&1 || [[ -d "${OPENCODE_DIR}" ]]; then
+      echo "Installing opencode gateway seat agent (council-member)..."
+      run_cmd mkdir -p "${OPENCODE_DIR}/agent"
+      run_cmd install -m 0644 "${SCRIPT_DIR}/opencode/council-member.md" "${OPENCODE_DIR}/agent/council-member.md"
+      council_member_agent_installed=true
+    else
+      echo "Note: opencode not found — skipping gateway seat agent."
+      echo "      The council will run Anthropic-only until you install opencode"
+      echo "      (https://opencode.ai) and re-run this installer."
+    fi
+  fi
 
   claude_configs_installed=0
   if [[ "$COPY_CONFIGS" == true ]]; then
@@ -400,6 +419,9 @@ if [[ "${INSTALL_CLAUDE}" == true ]]; then
   echo "  Installed ${installed_count} council agents to ${AGENTS_DEST}"
   echo "  Installed skill to ${CLAUDE_SKILL_DEST}"
   echo "  Installed ${scripts_installed} scripts to ${CLAUDE_SCRIPTS_DEST_DIR}"
+  if [[ "${council_member_agent_installed}" == true ]]; then
+    echo "  Installed opencode gateway seat agent to ${OPENCODE_DIR}/agent/council-member.md"
+  fi
   if [[ "$COPY_CONFIGS" == true ]]; then
     echo "  Installed ${claude_configs_installed} config files to ${CLAUDE_CONFIGS_DEST_DIR}"
   fi

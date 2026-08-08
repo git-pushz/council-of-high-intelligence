@@ -6,6 +6,23 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-08-03
+
+### Changed
+- **Multi-provider dispatch on the Claude Code host now routes through a single [opencode](https://opencode.ai) gateway.** Anthropic seats still run as native subagents; every other model family is dispatched with `opencode run` via the new `scripts/opencode-seat.sh` helper. This replaces four separate per-vendor dispatch paths (`codex_exec`, `gemini_cli`, `cursor_cli`, `openai_compatible_api`) and removes the corresponding CLI dependencies — no `codex`, `gemini`, or `cursor-agent` binary, and no direct NVIDIA `curl`. Adding a model family is now `opencode providers login`, not a new dispatch path in the protocol. Gemini CLI's decommissioning no longer costs a provider.
+- **Provider spread is computed over model families, not gateways.** `detect-providers.sh` reports opencode as one entry per underlying family (`openai`, `google`, `xai`, `nvidia`, …). The previous rule counted an aggregator as a single provider, which would collapse every non-Anthropic seat into one bucket and make spread meaningless. New hard constraint: if opencode is ever configured with `anthropic`, those seats count as the same family as native ones for polarity-pair separation.
+- Model IDs across `configs/` reconciled against the live `opencode models` catalog (`openai/gpt-5.6`, `google/gemini-3.1-pro-preview`, `xai/grok-4.5`). The previous `google/gemini-3-pro` did not exist and would have failed on every Google seat.
+- `detect-providers.sh` reduced from six binary/endpoint probes to one, and no longer resolves API keys — credentials are owned entirely by opencode, so no key reaches coordinator state, logs, or transcripts.
+
+### Added
+- `opencode/council-member.md` — a tool-less, read-only opencode agent that every non-Anthropic seat is pinned to via `--agent`. Council members reason and cannot touch the filesystem. Dropping the tool definitions also cuts per-seat latency and input tokens by roughly an order of magnitude versus opencode's default `build` agent. Installed to `~/.config/opencode/agent/` by `install.sh` whenever opencode is present.
+- `configs/provider-model-slots.opencode.example.yaml` — gateway seat map, replacing the cursor and NIM examples.
+- `COUNCIL_EXCLUDE_FAMILIES` env var — a family can appear in `opencode models` and still be slow or unreachable, in which case its seats fall back to Anthropic every round. Exclude explicitly rather than paying the round-trip.
+- Checklist regression guards: `opencode-seat.sh` must not pass `--continue`/`--session` (which would leak seat outputs across members and break the blind-first guarantee), must redirect stdin from `/dev/null` (`opencode run` hangs otherwise), and `SKILL.md` must not reintroduce a per-vendor dispatch path.
+
+### Notes
+- `SKILL.codex.md` and `SKILL.gemini.md` are unchanged and still describe the per-vendor dispatch paths for their own hosts. Checklist parity is grep-per-file, so they continue to pass independently.
+
 ## [1.2.0] - 2026-07-04
 
 ### Added
